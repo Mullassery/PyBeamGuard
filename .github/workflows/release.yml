@@ -1,100 +1,184 @@
-name: Release Binaries
+name: Release
+
+# Builds wheels for Linux (manylinux_2_28 x86_64 and aarch64), macOS (arm64 and
+# x86_64), Windows (x64) and the sdist; installs each wheel on its own OS
+# and imports `pybeamguard`; then publishes to PyPI and attaches the files to the
+# GitHub release.
+#
+# Runs on version tags (v*), by hand, and on pull requests that change this file
+# (build and smoke only). Publishing runs on tags, or by hand with publish=true,
+# and needs ONE of:
+#   - a PYPI_API_TOKEN (or PYPI_TOKEN) repository secret, or
+#   - a PyPI trusted publisher for this repo, workflow `release.yml` and
+#     environment `pypi`, plus the repository variable PYPI_TRUSTED_PUBLISHING=true.
+# Without either, the publish job stops after printing what is missing and the
+# wheels stay downloadable as run artifacts.
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
+  pull_request:
+    paths: ['.github/workflows/release.yml']
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to PyPI
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  release:
-    name: Release ${{ matrix.os }}
+  linux:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-latest, target: x86_64}
+          - {runner: ubuntu-24.04-arm, target: aarch64}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: '2_28'
+          args: --release --out dist --interpreter 3.10
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-${{ matrix.target }}
+          path: dist/*.whl
+
+  macos:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15, target: aarch64-apple-darwin}
+          - {runner: macos-15-intel, target: x86_64-apple-darwin}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: |
+            3.10
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist --interpreter 3.10
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-${{ matrix.target }}
+          path: dist/*.whl
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: |
+            3.10
+          architecture: x64
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: x64
+          args: --release --out dist --interpreter 3.10
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows-x64
+          path: dist/*.whl
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-sdist
+          path: dist/*.tar.gz
+
+  smoke:
+    needs: [linux, macos, windows]
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        include:
-          - os: ubuntu-latest
-            artifact: pybeamguard-linux-x86_64
-            target: x86_64-unknown-linux-gnu
-          - os: macos-latest
-            artifact: pybeamguard-macos-universal
-            target: universal-apple-darwin
-          - os: windows-latest
-            artifact: pybeamguard-windows-x86_64.exe
-            target: x86_64-pc-windows-msvc
-
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-latest]
+        python: ['3.10', '3.14']
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Build (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          rustup target add x86_64-apple-darwin aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin --bin pybeamguard
-          cargo build --release --target aarch64-apple-darwin --bin pybeamguard
-          lipo -create \
-            target/x86_64-apple-darwin/release/pybeamguard \
-            target/aarch64-apple-darwin/release/pybeamguard \
-            -output pybeamguard-macos-universal
-
-      - name: Build (Linux/Windows)
-        if: runner.os != 'macOS'
-        run: cargo build --release --bin pybeamguard
-
-      - name: Prepare artifacts
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+      - name: Install the wheel built for this platform, then its dependencies
         shell: bash
         run: |
-          if [ "${{ runner.os }}" = "macOS" ]; then
-            cp pybeamguard-macos-universal ${{ matrix.artifact }}
-          elif [ "${{ runner.os }}" = "Linux" ]; then
-            cp target/release/pybeamguard ${{ matrix.artifact }}
+          python -m pip install --upgrade pip
+          python -m pip install --no-index --find-links dist --only-binary :all: --no-deps pybeamguard
+          python -m pip install --find-links dist pybeamguard
+      - name: Import
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: python -c "import pybeamguard; print('pybeamguard', getattr(pybeamguard, '__version__', ''))"
+
+  publish:
+    needs: [smoke, sdist]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    env:
+      TOKEN: ${{ secrets.PYPI_API_TOKEN || secrets.PYPI_TOKEN }}
+      TRUSTED: ${{ vars.PYPI_TRUSTED_PUBLISHING }}
+    steps:
+      - name: Check a publishing method is configured
+        id: gate
+        run: |
+          if [ -n "$TOKEN" ] || [ "$TRUSTED" = "true" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
           else
-            cp target/release/pybeamguard.exe "${{ matrix.artifact }}"
+            echo "::warning::Not publishing: add a PYPI_API_TOKEN secret, or configure a PyPI trusted publisher (workflow release.yml, environment pypi) and set PYPI_TRUSTED_PUBLISHING=true."
           fi
-          chmod +x "${{ matrix.artifact }}" || true
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
+      - uses: actions/download-artifact@v4
+        if: steps.gate.outputs.ok == 'true'
         with:
-          files: |
-            ${{ matrix.artifact }}
-            Cargo.lock
-            README.md
-            docs/archive/BUILD_SUMMARY.md
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload to releases
-        uses: actions/upload-artifact@v4
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        if: steps.gate.outputs.ok == 'true'
         with:
-          name: ${{ matrix.artifact }}
-          path: ${{ matrix.artifact }}
+          password: ${{ env.TOKEN }}
+          skip-existing: true
 
-  test:
-    name: Test
+  github-release:
+    needs: [smoke, sdist]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      # Scoped to -p pybeamguard-core, not --release alone: a bare
-      # `cargo test` (or `cargo build`) across the whole workspace tries to
-      # link bindings/python's PyO3 `extension-module` cdylib outside of
-      # maturin, which fails at the link step ("ld: symbol(s) not found")
-      # on macOS and is untested/unsafe to assume works on Linux either.
-      # See the identical, already-diagnosed issue and fix in ci.yml.
-      # bindings/python has no #[test]s of its own (0 tests), so this loses
-      # no coverage.
-      - run: cargo test --release -p pybeamguard-core
-
-  lint:
-    name: Lint & Format
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace -- -D warnings
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: dist-*
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
