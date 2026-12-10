@@ -30,10 +30,10 @@ classifiers = [
 requires-python = ">=3.10"
 
 [project.urls]
-Homepage = "https://github.com/Mullassery/pybeamguard"
-Repository = "https://github.com/Mullassery/pybeamguard.git"
-Issues = "https://github.com/Mullassery/pybeamguard/issues"
-Documentation = "https://github.com/Mullassery/pybeamguard#readme"
+Homepage = "https://github.com/Mullassery/PyBeamGuard"
+Repository = "https://github.com/Mullassery/PyBeamGuard.git"
+Issues = "https://github.com/Mullassery/PyBeamGuard/issues"
+Documentation = "https://github.com/Mullassery/PyBeamGuard#readme"
 
 [project.scripts]
 pybeamguard = "pybeamguard.cli:main"

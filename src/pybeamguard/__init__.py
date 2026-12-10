@@ -37,7 +37,7 @@ Example:
     flink_results = core.analyze_flink_structured(flink_pipeline_code)
     spark_results = core.analyze_spark_structured(spark_pipeline_code)
 
-Visit: https://github.com/Mullassery/pybeamguard
+Visit: https://github.com/Mullassery/PyBeamGuard
 """
 
 try:

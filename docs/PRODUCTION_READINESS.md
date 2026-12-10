@@ -1,6 +1,6 @@
 # Production Readiness Assessment: pybeamguard
 
-**Repository:** /Users/georgimullassery/Desktop/Projects/pybeamguard
+**Repository:** https://github.com/Mullassery/PyBeamGuard
 **Assessment Date:** 2026-10-27T06:21:14Z
 **Assessment Type:** Read-only audit (no source code modifications)
 

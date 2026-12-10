@@ -10,7 +10,7 @@ version = "1.5.0"
 edition = "2021"
 authors = ["Georgi Mammen Mullassery <mullassery@gmail.com>"]
 license = "Apache-2.0"
-repository = "https://github.com/Mullassery/pybeamguard"
+repository = "https://github.com/Mullassery/PyBeamGuard"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
