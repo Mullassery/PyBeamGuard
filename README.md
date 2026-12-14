@@ -214,6 +214,30 @@ surface is available from the Python bindings (`analyze`, `analyze_spark`,
 `get_json_report`, `get_text_report`, `analyze_structured`, ...), which accept an
 optional `rules_yaml` string.
 
+## Findings for the rest of the pipeline (PAIF)
+
+`pybeamguard analyze --paif` writes every finding as a [PAIF 1.0](https://github.com/Mullassery/PyTaskWireCheck/blob/main/docs/paif.md)
+document, the format the Data Pipeline Reliability & Quality family shares, so
+PyTaskWireCheck can merge it with the other tools' findings into one report.
+
+```bash
+pybeamguard analyze pipelines/ --paif --output beam.paif.json \
+  --resource airflow.task:orders_daily.run_beam   # optional: the Airflow task that launches it
+```
+
+* Each analyzer finding becomes one PAIF finding on `beam.pipeline:<file>`
+  (`flink.job:` / `spark.app:` with `--framework`), rule `BEAM.<ID>`.
+  Windowing and watermark findings are `late_data`; at-least-once delivery is
+  `idempotency`.
+* Reads and writes named in the code (`WriteToBigQuery("proj:sales.orders")`,
+  Pub/Sub, Kafka, files) are attached as upstream/downstream resources, so
+  PyBlastRadius and the unified report can connect the pipeline to the
+  datasets other tools check.
+* A file that cannot be analyzed is reported as `BEAM.ANALYSIS.FAILED`, not
+  skipped. Input errors exit 2; findings at `--fail-on` (default `high`) exit 1.
+* With `PAIF_OUTPUT_DIR` set, a copy goes to that inbox; `TRACEPARENT` joins
+  the caller's trace.
+
 ## Documentation
 
 - [docs/internal/ROADMAP_HONEST.md](docs/internal/ROADMAP_HONEST.md) — verified status: what's tested, what

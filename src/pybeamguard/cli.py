@@ -95,11 +95,36 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="fail_on",
         default=None,
         metavar="SEVERITY",
-        choices=["info", "low", "medium", "high", "critical"],
+        choices=["info", "low", "medium", "high", "critical", "never"],
         help=(
             "Exit with a non-zero status if any finding meets or exceeds "
             "this severity (info|low|medium|high|critical). Useful for "
-            "gating CI builds."
+            "gating CI builds. With --paif the default is high; 'never' "
+            "turns the gate off."
+        ),
+    )
+    paif = analyze_parser.add_argument_group(
+        "PAIF (the Data Pipeline Reliability & Quality family's finding format)"
+    )
+    paif.add_argument(
+        "--paif",
+        action="store_true",
+        help="Write every finding as a PAIF 1.0 document instead of the report.",
+    )
+    paif.add_argument(
+        "--output",
+        default=None,
+        metavar="FILE",
+        help="With --paif: where to write the document (default: stdout).",
+    )
+    paif.add_argument(
+        "--resource",
+        default=None,
+        metavar="ID",
+        help=(
+            "With --paif: the name this pipeline has in other tools, e.g. "
+            "airflow.task:orders_daily.run_beam, so their findings line up "
+            "with this one's."
         ),
     )
 
@@ -124,7 +149,20 @@ def _pipeline_files(path: str) -> List[str]:
     return files
 
 
+def _error(args: argparse.Namespace, message: str) -> int:
+    """Print a usage/input error; with --paif these exit 2 (family convention)."""
+    print(message, file=sys.stderr)
+    return 2 if getattr(args, "paif", False) else 1
+
+
 def _cmd_analyze(args: argparse.Namespace) -> int:
+    if args.fail_on == "never" and not args.paif:
+        return _error(args, "Error: --fail-on never only applies with --paif.")
+    if not args.paif and (args.output or args.resource):
+        return _error(args, "Error: --output and --resource only apply with --paif.")
+    if args.paif:
+        return _cmd_analyze_paif(args)
+
     from . import core as native  # local import: keeps --help usable even if the native module failed to load
 
     if native is None:
@@ -264,6 +302,100 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
             return 1
 
     return 0
+
+
+def _read_inputs(args: argparse.Namespace):
+    """(sources, data_profile_json, rules_yaml) or an error message."""
+    files = _pipeline_files(args.pipeline)
+    if not files:
+        return f"Error: no Python pipeline files found at '{args.pipeline}'"
+    sources: List[Tuple[str, str]] = []
+    for path in files:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                sources.append((path, f.read()))
+        except (OSError, UnicodeDecodeError) as e:
+            return f"Error reading pipeline file '{path}': {e}"
+    data_profile_json: Optional[str] = None
+    if args.data_profile:
+        try:
+            with open(args.data_profile, "r", encoding="utf-8") as f:
+                data_profile_json = f.read()
+            json.loads(data_profile_json)
+        except OSError as e:
+            return f"Error reading data profile file '{args.data_profile}': {e}"
+        except json.JSONDecodeError as e:
+            return f"Error parsing data profile JSON '{args.data_profile}': {e}"
+    rules_yaml: Optional[str] = None
+    if args.rules and args.framework != "flink":
+        try:
+            with open(args.rules, "r", encoding="utf-8") as f:
+                rules_yaml = f.read()
+        except OSError as e:
+            return f"Error reading rules file '{args.rules}': {e}"
+    return sources, data_profile_json, rules_yaml
+
+
+def _cmd_analyze_paif(args: argparse.Namespace) -> int:
+    from . import _paif, paif_report
+    from . import core as native
+    from .ast_inventory import inventory_source
+
+    if native is None:
+        return _error(args, "Error: PyBeamGuard native bindings are not available in this install.")
+    try:
+        same_as = paif_report.check_resource(args.resource)
+    except paif_report.PaifInputError as e:
+        return _error(args, f"Error: {e}")
+    loaded = _read_inputs(args)
+    if isinstance(loaded, str):
+        return _error(args, loaded)
+    sources, data_profile_json, rules_yaml = loaded
+    if args.rules and args.framework == "flink":
+        print(
+            "Warning: --rules has no effect with --framework flink "
+            "(Flink's analyzer suite has no rule-driven thresholds).",
+            file=sys.stderr,
+        )
+    report = {
+        "beam": native.get_json_report,
+        "flink": native.get_flink_json_report,
+        "spark": native.get_spark_json_report,
+    }[args.framework]
+    extra_args = () if args.framework == "flink" else (rules_yaml,)
+
+    inputs = [path for path, _ in sources]
+    inputs += [p for p in (args.data_profile, args.rules) if p]
+    doc = paif_report.new_document(["pybeamguard", *sys.argv[1:]], inputs, args.pipeline)
+    failures: List[Tuple[str, str]] = []
+    with _paif.otel_span("pybeamguard.analyze", doc, {"pipeline.framework": args.framework}):
+        for path, code in sources:
+            inventory = inventory_source(code)
+            try:
+                analyzers = json.loads(report(code, data_profile_json, *extra_args))
+            except Exception as e:  # native bindings raise plain Python exceptions
+                failures.append((path, str(e)))
+                paif_report.add_failure(doc, args.framework, path, str(e))
+                continue
+            paif_report.add_pipeline(
+                doc,
+                framework=args.framework,
+                path=path,
+                analyzers=analyzers,
+                inventory=inventory,
+                include_ast_findings=args.ast,
+                same_as=same_as,
+            )
+    if len(failures) == len(sources):
+        path, error = failures[0]
+        return _error(args, f"Analysis failed for '{path}': {error}")
+    try:
+        doc.write(args.output)
+    except OSError as e:
+        return _error(args, f"Error: {e}")
+    for path, error in failures:
+        print(f"Warning: '{path}' was not analyzed ({error}); reported as BEAM.ANALYSIS.FAILED.", file=sys.stderr)
+    return paif_report.exit_code(doc, args.fail_on)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
