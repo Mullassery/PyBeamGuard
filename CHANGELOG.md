@@ -42,7 +42,19 @@ file was created is **1.2.0** (published on PyPI and tagged up to
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-14
+
+### Added
+- `pybeamguard analyze --paif`: every finding as `BEAM.<ID>` on the pipeline file, with a
+  `late_data` check for streaming jobs. Statically named reads and writes (BigQuery, Pub/Sub,
+  Kafka, files) are attached as upstream/downstream resources; `--resource` names the pipeline
+  as other tools know it. Part of the Data Pipeline Reliability & Quality family: findings are written as PAIF 1.0, the family's shared format, and with `PAIF_OUTPUT_DIR` set a copy goes to the family's inbox, where PyTaskWireCheck merges them.
+
 ### Fixed
+- A release with no PyPI publishing method configured (no `PYPI_API_TOKEN` secret, no trusted
+  publisher) now fails, saying what is missing. Before, it passed green with nothing on PyPI.
+- A file that cannot be analyzed is reported as `BEAM.ANALYSIS.FAILED` instead of aborting the
+  run; input errors exit 2.
 - `crates/core/src/parser.rs`: `beam.WindowInto(GlobalWindows())` was never
   detected as a windowing operation (`windowing_re` matched
   `Windowing`/`FixedWindows`/`SlidingWindows`/`SessionWindows` but not
