@@ -216,7 +216,7 @@ optional `rules_yaml` string.
 
 ## Findings for the rest of the pipeline (PAIF)
 
-`pybeamguard analyze --paif` writes every finding as a [PAIF 1.0](https://github.com/Mullassery/PyTaskWireCheck/blob/main/docs/paif.md)
+`pybeamguard analyze --paif` writes every finding as a [PAIF 1.0](https://github.com/Mullassery/PyTaskWireCheck/blob/main/schemas/paif-1.0.schema.json)
 document, the format the Data Pipeline Reliability & Quality family shares, so
 PyTaskWireCheck can merge it with the other tools' findings into one report.
 
