@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
-from . import __version__
+from . import __version__, _family
 
 _SEVERITY_ORDER = {
     "info": 1,
@@ -127,6 +127,9 @@ def _build_parser() -> argparse.ArgumentParser:
             "with this one's."
         ),
     )
+
+    family_parser = subparsers.add_parser("family", help=_family.HELP)
+    _family.configure_parser(family_parser)
 
     return parser
 
@@ -408,6 +411,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.command == "analyze":
         return _cmd_analyze(args)
+    if args.command == "family":
+        return _family.run_args(args, "PyBeamGuard")
 
     parser.print_help()
     return 0 if args.command is None else 1

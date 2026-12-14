@@ -13,9 +13,6 @@ file was created is **1.2.0** (published on PyPI and tagged up to
 `v1.0.0` in git; `v1.1.x`/`v1.2.0` were version-bumped but not git-tagged
 — see `docs/internal/ROADMAP_HONEST.md`).
 
-
-
-
 ## [1.5.0] - 2026-10-19
 
 ### Added
@@ -45,6 +42,11 @@ file was created is **1.2.0** (published on PyPI and tagged up to
 ## [1.6.0] - 2026-12-14
 
 ### Added
+- `pybeamguard family [--json] [--inbox DIR] [--no-probe]`: which tools of the Data Pipeline
+  Reliability & Quality family are installed (versions, what each covers, and any found on
+  `PATH` that cannot run), which pipeline phases none of them covers, and each tool's newest
+  report in the findings inbox. Every PAIF report carries the same view under
+  `provenance.family` (`PAIF_FAMILY=0` leaves it out).
 - `pybeamguard analyze --paif`: every finding as `BEAM.<ID>` on the pipeline file, with a
   `late_data` check for streaming jobs. Statically named reads and writes (BigQuery, Pub/Sub,
   Kafka, files) are attached as upstream/downstream resources; `--resource` names the pipeline
