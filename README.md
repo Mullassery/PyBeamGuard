@@ -2,10 +2,19 @@
 
 Catch Apache Beam, Flink, and Spark pipeline failures before deployment — offline static analysis for reliability risks, hot keys, expensive shuffles, and rough cost forecasts.
 
-[![CI](../PyBeamGuard/actions/workflows/ci.yml/badge.svg)](../PyBeamGuard/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/pybeamguard)](https://pypi.org/project/pybeamguard/)
-[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue)](https://www.python.org)
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+<!-- badges:start -->
+[![PyPI Version](https://img.shields.io/pypi/v/pybeamguard?logo=pypi&logoColor=white)](https://pypi.org/project/pybeamguard/)
+[![PyPI Downloads](https://img.shields.io/pypi/dm/pybeamguard?label=downloads%2Fmonth&logo=pypi&logoColor=white)](https://pypistats.org/packages/pybeamguard)
+[![Python Versions](https://img.shields.io/pypi/pyversions/pybeamguard?logo=python&logoColor=white)](https://pypi.org/project/pybeamguard/)
+[![License](https://img.shields.io/github/license/Mullassery/PyBeamGuard)](https://github.com/Mullassery/PyBeamGuard/blob/main/LICENSE)
+
+[![CI](https://github.com/Mullassery/PyBeamGuard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Mullassery/PyBeamGuard/actions/workflows/ci.yml)
+
+[![GitHub Stars](https://img.shields.io/github/stars/Mullassery/PyBeamGuard?style=social)](https://github.com/Mullassery/PyBeamGuard/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/Mullassery/PyBeamGuard?style=social)](https://github.com/Mullassery/PyBeamGuard/forks)
+[![Last Commit](https://img.shields.io/github/last-commit/Mullassery/PyBeamGuard)](https://github.com/Mullassery/PyBeamGuard/commits/main)
+[![Open Issues](https://img.shields.io/github/issues/Mullassery/PyBeamGuard)](https://github.com/Mullassery/PyBeamGuard/issues)
+<!-- badges:end -->
 
 > **Not to be confused with [PyAirflowTester](../PyAirflowTester):** PyBeamGuard analyzes Apache Beam/Dataflow pipelines; PyAirflowTester targets Airflow and dbt.
 
