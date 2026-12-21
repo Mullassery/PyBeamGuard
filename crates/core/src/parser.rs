@@ -19,7 +19,9 @@ impl PatternCache {
         Self {
             beam_import_re: Regex::new(r"import apache_beam|from apache_beam").unwrap(),
             pardo_re: Regex::new(r"ParDo|beam\.ParDo").unwrap(),
-            groupby_re: Regex::new(r"GroupByKey|beam\.GroupByKey").unwrap(),
+            // Word boundary: a `CoGroupByKey` line must not also count as a
+            // GroupByKey (it has its own detector below).
+            groupby_re: Regex::new(r"\bGroupByKey\b").unwrap(),
             // `WindowInto` (the actual `beam.WindowInto(...)` call) is
             // included alongside the specific window-class names: a bare
             // `beam.WindowInto(GlobalWindows())` line contains none of
@@ -149,8 +151,10 @@ impl BeamPipelineParser {
 
         let name = self.extract_var_name(line).unwrap_or("source".to_string());
 
+        let id = self.node_id(ir, &name, line_num);
+
         ir.nodes.push(TransformNode {
-            id: self.generate_id(&name),
+            id,
             name: name.clone(),
             node_type: TransformType::Source {
                 source_type: source_type.to_string(),
@@ -167,8 +171,10 @@ impl BeamPipelineParser {
         let dofn_name = self.extract_dofn_name(line).unwrap_or("DoFn".to_string());
         let name = format!("ParDo_{}", dofn_name);
 
+        let id = self.node_id(ir, &name, line_num);
+
         ir.nodes.push(TransformNode {
-            id: self.generate_id(&name),
+            id,
             name: name.clone(),
             node_type: TransformType::ParDo {
                 dofn_name,
@@ -189,8 +195,9 @@ impl BeamPipelineParser {
 
     fn add_groupbykey_transform(&self, line: &str, line_num: usize, ir: &mut PipelineIR) {
         let key_expr = self.extract_key_expr(line);
+        let id = self.node_id(ir, "GroupByKey", line_num);
         ir.nodes.push(TransformNode {
-            id: self.generate_id("GroupByKey"),
+            id,
             name: "GroupByKey".to_string(),
             node_type: TransformType::GroupByKey { key_expr },
             inputs: vec![],
@@ -205,8 +212,9 @@ impl BeamPipelineParser {
         let combine_fn = self
             .extract_dofn_name(line)
             .unwrap_or("CombineFn".to_string());
+        let id = self.node_id(ir, "CombinePerKey", line_num);
         ir.nodes.push(TransformNode {
-            id: self.generate_id("CombinePerKey"),
+            id,
             name: "CombinePerKey".to_string(),
             node_type: TransformType::CombinePerKey { combine_fn },
             inputs: vec![],
@@ -218,8 +226,9 @@ impl BeamPipelineParser {
     }
 
     fn add_cogroupbykey_transform(&self, _line: &str, line_num: usize, ir: &mut PipelineIR) {
+        let id = self.node_id(ir, "CoGroupByKey", line_num);
         ir.nodes.push(TransformNode {
-            id: self.generate_id("CoGroupByKey"),
+            id,
             name: "CoGroupByKey".to_string(),
             node_type: TransformType::CoGroupByKey { key_expr: None },
             inputs: vec![],
@@ -244,8 +253,10 @@ impl BeamPipelineParser {
         let duration_sec = self.extract_duration(line);
         let allowed_lateness_sec = self.extract_allowed_lateness(line);
 
+        let id = self.node_id(ir, "Windowing", line_num);
+
         ir.nodes.push(TransformNode {
-            id: self.generate_id("Windowing"),
+            id,
             name: "Windowing".to_string(),
             node_type: TransformType::Windowing {
                 window_type: window_type.to_string(),
@@ -273,8 +284,10 @@ impl BeamPipelineParser {
             "unknown"
         };
 
+        let id = self.node_id(ir, "Sink", line_num);
+
         ir.nodes.push(TransformNode {
-            id: self.generate_id("Sink"),
+            id,
             name: "Sink".to_string(),
             node_type: TransformType::Sink {
                 sink_type: sink_type.to_string(),
@@ -288,8 +301,9 @@ impl BeamPipelineParser {
     }
 
     fn add_flatten_transform(&self, _line: &str, line_num: usize, ir: &mut PipelineIR) {
+        let id = self.node_id(ir, "Flatten", line_num);
         ir.nodes.push(TransformNode {
-            id: self.generate_id("Flatten"),
+            id,
             name: "Flatten".to_string(),
             node_type: TransformType::Flatten,
             inputs: vec![],
@@ -301,8 +315,9 @@ impl BeamPipelineParser {
     }
 
     fn add_partition_transform(&self, _line: &str, line_num: usize, ir: &mut PipelineIR) {
+        let id = self.node_id(ir, "Partition", line_num);
         ir.nodes.push(TransformNode {
-            id: self.generate_id("Partition"),
+            id,
             name: "Partition".to_string(),
             node_type: TransformType::Partition,
             inputs: vec![],
@@ -374,8 +389,23 @@ impl BeamPipelineParser {
         None
     }
 
-    fn generate_id(&self, name: &str) -> String {
-        format!("node_{}", name.to_lowercase().replace(' ', "_"))
+    /// A node id that is unique within `ir`: the transform name plus its
+    /// 1-based source line, with a suffix if one line yields two nodes of
+    /// the same kind. (Ids used to be the name alone, so every GroupByKey
+    /// was `node_groupbykey` and lookups by id found only the first.)
+    fn node_id(&self, ir: &PipelineIR, name: &str, line_num: usize) -> String {
+        let base = format!(
+            "node_{}_l{}",
+            name.to_lowercase().replace(' ', "_"),
+            line_num + 1
+        );
+        let mut id = base.clone();
+        let mut n = 2;
+        while ir.nodes.iter().any(|node| node.id == id) {
+            id = format!("{base}_{n}");
+            n += 1;
+        }
+        id
     }
 }
 
@@ -702,5 +732,38 @@ with beam.Pipeline() as p:
             types,
             vec!["source", "pardo", "windowing", "groupby", "combine", "sink"]
         );
+    }
+
+    #[test]
+    fn every_node_gets_its_own_id() {
+        let code = r#"
+import apache_beam as beam
+
+with beam.Pipeline() as p:
+    a = p | 'GroupA' >> beam.GroupByKey()
+    b = p | 'GroupB' >> beam.GroupByKey()
+"#;
+        let ir = BeamPipelineParser::new().parse(code).unwrap();
+        let ids: Vec<&str> = ir.nodes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["node_groupbykey_l5", "node_groupbykey_l6"]);
+        assert_eq!(
+            ir.get_node("node_groupbykey_l6").unwrap().line_number,
+            Some(5)
+        );
+        // Edges now point at distinct nodes.
+        assert_eq!(ir.edges.len(), 1);
+        assert_ne!(ir.edges[0].from, ir.edges[0].to);
+    }
+
+    #[test]
+    fn a_cogroupbykey_line_is_not_also_a_groupbykey() {
+        let code =
+            "import apache_beam as beam\njoined = ({'a': a, 'b': b} | beam.CoGroupByKey())\n";
+        let ir = BeamPipelineParser::new().parse(code).unwrap();
+        assert_eq!(ir.nodes.len(), 1);
+        assert!(matches!(
+            ir.nodes[0].node_type,
+            TransformType::CoGroupByKey { .. }
+        ));
     }
 }
