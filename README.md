@@ -114,6 +114,19 @@ covered by tests, and CI builds and tests the core crate. See
 [docs/internal/ROADMAP_HONEST.md](docs/internal/ROADMAP_HONEST.md) for a blunt, file:line-level accounting of
 what is tested, what is not built, and known technical debt.
 
+## What is tested
+
+**Well**: automated tests run the real code, including failures, against the real database or service it needs. **Partly**: only some paths are tested, or a local stand-in replaces the outside service. **No**: no automated test runs it. Try anything not marked **Well** with your own setup before you rely on it.
+
+| Area | Tested | How | Not tested |
+|---|---|---|---|
+| Beam, Flink and Spark analyzers | **Well** | 97 Rust tests with sample pipelines | Whether the advice holds on a running cluster |
+| Reading Python pipelines, whole folders | **Well** | Python tests | Pipelines built while they run |
+| Rules from YAML, `--fail-on`, reports | **Well** | Rust and Python tests | No known gap |
+| Cost and data-profile estimates | **Partly** | Rust tests | Real bills or measured runs |
+
+Last checked: 2026-12-23.
+
 ## Installation
 
 Requires **Python 3.10+** for the PyPI package.
