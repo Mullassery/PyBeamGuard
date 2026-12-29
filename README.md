@@ -18,6 +18,27 @@ Catch Apache Beam, Flink, and Spark pipeline failures before deployment — offl
 
 > **Not to be confused with [PyAirflowTester](../PyAirflowTester):** PyBeamGuard analyzes Apache Beam/Dataflow pipelines; PyAirflowTester targets Airflow and dbt.
 
+## CI Exit Codes & Failure Modes
+
+`PyDependencyCheck`, `PyTaskWireCheck`, `CodeAtlas` and `PyBeamGuard` use the same exit codes:
+
+| Code | Meaning | In CI |
+| --- | --- | --- |
+| `0` | **Pass**: the check covered all its inputs and nothing reached the threshold | Continue |
+| `1` | **Policy violation**: the check covered all its inputs and a finding reached the threshold | Fix the finding |
+| `2` | **No verdict**: bad flag or config, missing or unreadable input, parse error, failed lookup, or crash | Fix the run |
+| `130` | Interrupted (`Ctrl-C`) | Run again |
+
+- `2` wins over `1`: if part of the input could not be checked, the result is `2` even when there are findings.
+- Settings that relax the threshold, such as `--fail-on never`, turn off `1`, never `2`.
+- An input you name but that is missing is an error. It is not treated as empty.
+
+In PyBeamGuard:
+
+- **`1`**: `analyze` has a finding at `--fail-on`.
+- **`2`**: a missing path, a pipeline with a syntax error, an unknown key in a rules or data-profile file, or an analyzer crash. The report for the other files is still printed.
+- **Can still be `0`**: in a folder, files that import no pipeline framework are skipped with a warning on stderr. `--rules` has no effect with `--framework flink`, which also only warns. The standalone Rust binary matches text and does not detect Python syntax errors; use the Python command as the gate.
+
 ## Which project do I need?
 
 Part of the Mullassery open-source family. These tools have similar names — here is the short version of who does what:
@@ -66,7 +87,7 @@ check, not a full AST/type-level compiler front end.
 - **Configurable rule engine (YAML)**: override hot-key keyword patterns,
   cardinality/size thresholds, and cost rates via `--rules rules.yaml` (Beam and
   Spark only); any field you omit keeps its built-in default.
-- **CI gating**: `--fail-on <severity>` exits non-zero when any finding meets or
+- **CI gating**: `--fail-on <severity>` exits `1` when any finding meets or
   exceeds the given severity.
 - **Data-profile-aware estimates**: `--data-profile profile.json` replaces some
   flat per-operation guesses with your throughput/state figures.
@@ -120,12 +141,13 @@ what is tested, what is not built, and known technical debt.
 
 | Area | Tested | How | Not tested |
 |---|---|---|---|
-| Beam, Flink and Spark analyzers | **Well** | 97 Rust tests with sample pipelines | Whether the advice holds on a running cluster |
+| Beam, Flink and Spark analyzers | **Well** | 101 Rust tests with sample pipelines | Whether the advice holds on a running cluster |
 | Reading Python pipelines, whole folders | **Well** | Python tests | Pipelines built while they run |
 | Rules from YAML, `--fail-on`, reports | **Well** | Rust and Python tests | No known gap |
+| CI exit codes | **Well** | Tests run the command on missing, broken and unreadable input | Windows |
 | Cost and data-profile estimates | **Partly** | Rust tests | Real bills or measured runs |
 
-Last checked: 2026-12-23.
+Last checked: 2026-12-29.
 
 ## Installation
 
@@ -224,11 +246,9 @@ Estimated Cost: $2,300/month → Optimized: $1,350/month
   pybeamguard analyze pipeline.py --data-profile profile.json --format json
   ```
 
-- **Scan a directory of pipelines in CI** (single-file tool, so loop over files):
+- **Scan a directory of pipelines in CI** :
   ```bash
-  for f in pipelines/*.py; do
-    pybeamguard analyze "$f" --fail-on critical || exit 1
-  done
+  pybeamguard analyze pipelines/ --fail-on critical
   ```
 
 For all subcommands and flags, run `pybeamguard --help`. The same `analyze`
@@ -256,7 +276,7 @@ pybeamguard analyze pipelines/ --paif --output beam.paif.json \
   PyBlastRadius and the unified report can connect the pipeline to the
   datasets other tools check.
 * A file that cannot be analyzed is reported as `BEAM.ANALYSIS.FAILED`, not
-  skipped. Input errors exit 2; findings at `--fail-on` (default `high`) exit 1.
+  skipped. The run then exits 2; findings at `--fail-on` (default `high`) exit 1.
 * With `PAIF_OUTPUT_DIR` set, a copy goes to that inbox; `TRACEPARENT` joins
   the caller's trace.
 

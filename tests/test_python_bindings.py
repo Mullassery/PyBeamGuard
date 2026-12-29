@@ -180,7 +180,7 @@ class TestCliMain:
 
         exit_code = main([])
         captured = capsys.readouterr()
-        assert exit_code == 0
+        assert exit_code == 2  # nothing was checked
         assert "usage" in captured.out.lower()
 
     def test_analyze_text_format(self, capsys):
@@ -213,7 +213,7 @@ class TestCliMain:
 
         exit_code = main(["analyze", "/nonexistent/path/to/pipeline.py"])
         captured = capsys.readouterr()
-        assert exit_code == 1
+        assert exit_code == 2
         assert "no Python pipeline files found" in captured.err
 
     def test_analyze_malformed_data_profile_is_clean_error(self, capsys, tmp_path):
@@ -226,7 +226,7 @@ class TestCliMain:
             ["analyze", EXAMPLE_PIPELINE, "--data-profile", str(bad_profile)]
         )
         captured = capsys.readouterr()
-        assert exit_code == 1
+        assert exit_code == 2
         assert "Error parsing data profile JSON" in captured.err
 
     def test_analyze_with_rules_yaml_changes_output(self, capsys, tmp_path):
@@ -300,7 +300,7 @@ class TestCliMain:
             ]
         )
         captured = capsys.readouterr()
-        assert exit_code == 1
+        assert exit_code == 2
         assert "Error reading rules file" in captured.err
 
     def test_analyze_empty_pipeline_file_is_clean_error(self, capsys, tmp_path):
@@ -311,7 +311,7 @@ class TestCliMain:
 
         exit_code = main(["analyze", str(empty_file)])
         captured = capsys.readouterr()
-        assert exit_code == 1
+        assert exit_code == 2
         assert "Analysis failed" in captured.err
 
 

@@ -102,12 +102,12 @@ fn run_analyzers(
     let mut results = Vec::new();
 
     for analyzer in analyzers {
-        match analyzer.analyze(context) {
-            Ok(result) => results.push(result),
-            Err(e) => {
-                log::warn!("Analyzer {} failed: {}", analyzer.name(), e);
-            }
-        }
+        // A failed analyzer means its findings are missing. Dropping it would
+        // let a CI gate pass on an incomplete result.
+        let result = analyzer
+            .analyze(context)
+            .map_err(|e| anyhow::anyhow!("analyzer {} failed: {e}", analyzer.name()))?;
+        results.push(result);
     }
 
     Ok(results)

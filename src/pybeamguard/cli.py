@@ -26,6 +26,22 @@ from typing import List, Optional, Sequence, Tuple
 
 from . import __version__, _family
 
+# The CI exit-code contract shared by the family's gate tools (see "CI Exit
+# Codes & Failure Modes" in the README). 0 and 1 are verdicts; 2 means there is
+# none, so an incomplete run exits 2 even when it also found a violation.
+EXIT_PASS = 0
+EXIT_VIOLATION = 1
+EXIT_ERROR = 2
+EXIT_INTERRUPTED = 130
+
+# How the native parsers say "this file does not use the framework". Expected
+# for a helper module in a scanned directory, unlike every other failure.
+_NOT_A_PIPELINE = (
+    "No Apache Beam imports detected",
+    "No Flink DataStream/Table API constructs",
+    "No PySpark constructs",
+)
+
 _SEVERITY_ORDER = {
     "info": 1,
     "low": 2,
@@ -97,7 +113,7 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="SEVERITY",
         choices=["info", "low", "medium", "high", "critical", "never"],
         help=(
-            "Exit with a non-zero status if any finding meets or exceeds "
+            "Exit 1 if any finding meets or exceeds "
             "this severity (info|low|medium|high|critical). Useful for "
             "gating CI builds. With --paif the default is high; 'never' "
             "turns the gate off."
@@ -152,75 +168,55 @@ def _pipeline_files(path: str) -> List[str]:
     return files
 
 
-def _error(args: argparse.Namespace, message: str) -> int:
-    """Print a usage/input error; with --paif these exit 2 (family convention)."""
+def _error(message: str) -> int:
+    """Print an error that leaves the run without a verdict."""
     print(message, file=sys.stderr)
-    return 2 if getattr(args, "paif", False) else 1
+    return EXIT_ERROR
+
+
+def _is_not_a_pipeline(error: str) -> bool:
+    return error.startswith(_NOT_A_PIPELINE)
+
+
+def _syntax_failure(inventory: dict) -> Optional[str]:
+    """The native analyzers match text, so they "pass" a file Python cannot parse."""
+    error = inventory.get("syntax_error")
+    return f"not valid Python: {error}" if error else None
+
+
+def _finish(failures: Sequence[Tuple[str, str]], code: int) -> int:
+    """``code``, or 2 when a pipeline could not be fully analyzed."""
+    for path, error in failures:
+        print(f"Error: Analysis failed for '{path}': {error}", file=sys.stderr)
+    return EXIT_ERROR if failures else code
+
+
+def _warn_rules_ignored(args: argparse.Namespace) -> None:
+    if args.rules and args.framework == "flink":
+        print(
+            "Warning: --rules has no effect with --framework flink "
+            "(Flink's analyzer suite has no rule-driven thresholds).",
+            file=sys.stderr,
+        )
 
 
 def _cmd_analyze(args: argparse.Namespace) -> int:
     if args.fail_on == "never" and not args.paif:
-        return _error(args, "Error: --fail-on never only applies with --paif.")
+        return _error("Error: --fail-on never only applies with --paif.")
     if not args.paif and (args.output or args.resource):
-        return _error(args, "Error: --output and --resource only apply with --paif.")
+        return _error("Error: --output and --resource only apply with --paif.")
     if args.paif:
         return _cmd_analyze_paif(args)
 
     from . import core as native  # local import: keeps --help usable even if the native module failed to load
 
     if native is None:
-        print(
-            "Error: PyBeamGuard native bindings are not available in this install.",
-            file=sys.stderr,
-        )
-        return 1
-
-    files = _pipeline_files(args.pipeline)
-    if not files:
-        print(f"Error: no Python pipeline files found at '{args.pipeline}'", file=sys.stderr)
-        return 1
-
-    sources: List[Tuple[str, str]] = []
-    for path in files:
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                sources.append((path, f.read()))
-        except OSError as e:
-            print(f"Error reading pipeline file '{path}': {e}", file=sys.stderr)
-            return 1
-
-    data_profile_json: Optional[str] = None
-    if args.data_profile:
-        try:
-            with open(args.data_profile, "r", encoding="utf-8") as f:
-                data_profile_json = f.read()
-        except OSError as e:
-            print(
-                f"Error reading data profile file '{args.data_profile}': {e}",
-                file=sys.stderr,
-            )
-            return 1
-        try:
-            json.loads(data_profile_json)
-        except json.JSONDecodeError as e:
-            print(f"Error parsing data profile JSON: {e}", file=sys.stderr)
-            return 1
-
-    rules_yaml: Optional[str] = None
-    if args.rules:
-        if args.framework == "flink":
-            print(
-                "Warning: --rules has no effect with --framework flink "
-                "(Flink's analyzer suite has no rule-driven thresholds).",
-                file=sys.stderr,
-            )
-        else:
-            try:
-                with open(args.rules, "r", encoding="utf-8") as f:
-                    rules_yaml = f.read()
-            except OSError as e:
-                print(f"Error reading rules file '{args.rules}': {e}", file=sys.stderr)
-                return 1
+        return _error("Error: PyBeamGuard native bindings are not available in this install.")
+    loaded = _read_inputs(args)
+    if isinstance(loaded, str):
+        return _error(loaded)
+    sources, data_profile_json, rules_yaml = loaded
+    _warn_rules_ignored(args)
 
     json_report, text_report, structured = {
         "beam": (native.get_json_report, native.get_text_report, native.analyze_structured),
@@ -242,69 +238,67 @@ def _cmd_analyze(args: argparse.Namespace) -> int:
 
     from .ast_inventory import inventory_source, render_text as render_ast
 
-    ast_inventories = [inventory_source(code) for _path, code in sources] if args.ast else []
-
-    outputs: List[str] = []
-    try:
-        for path, code in sources:
-            if args.format == "json":
-                outputs.append(json_report(code, data_profile_json, *extra_args))
+    is_directory = Path(args.pipeline).is_dir()
+    threshold = _severity_rank(args.fail_on) if args.fail_on else None
+    breached = False
+    analyzed: List[Tuple[str, str, dict]] = []  # (path, report, AST inventory)
+    failures: List[Tuple[str, str]] = []
+    for path, code in sources:
+        inventory = inventory_source(code)
+        try:
+            report = (json_report if args.format == "json" else text_report)(
+                code, data_profile_json, *extra_args
+            )
+            results = structured(code, data_profile_json, *extra_args) if threshold else []
+        except Exception as e:  # native bindings raise plain Python exceptions
+            if is_directory and _is_not_a_pipeline(str(e)):
+                print(f"Warning: skipped '{path}': {e}", file=sys.stderr)
             else:
-                if len(sources) > 1:
-                    outputs.append(f"== {path} ==")
-                outputs.append(text_report(code, data_profile_json, *extra_args))
-    except Exception as e:  # native bindings raise plain Python exceptions
-        print(f"Analysis failed: {e}", file=sys.stderr)
-        return 1
+                failures.append((path, str(e)))
+            continue
+        syntax_error = _syntax_failure(inventory)
+        if syntax_error:
+            failures.append((path, syntax_error))
+        analyzed.append((path, report, inventory))
+        if threshold:
+            severities = [str(f.severity) for result in results for f in result.findings]
+            if args.ast:
+                severities += [f["severity"] for f in inventory.get("findings", [])]
+            breached = breached or any(_severity_rank(s) >= threshold for s in severities)
+
+    if not analyzed:
+        if not failures:
+            return _error(f"Error: no {args.framework} pipelines found in '{args.pipeline}'")
+        return _finish(failures, EXIT_ERROR)
 
     if args.format == "json":
-        parsed = [json.loads(item) for item in outputs]
+        parsed = [json.loads(report) for _path, report, _inventory in analyzed]
         if args.ast:
             if len(sources) == 1:
-                parsed = {"analyzers": parsed[0], "ast_inventory": ast_inventories[0]}
+                parsed = {"analyzers": parsed[0], "ast_inventory": analyzed[0][2]}
             else:
                 parsed = [
                     {"file": path, "analyzers": item, "ast_inventory": inventory}
-                    for (path, _code), item, inventory in zip(sources, parsed, ast_inventories)
+                    for (path, _report, inventory), item in zip(analyzed, parsed)
                 ]
         print(json.dumps(parsed, indent=2))
     else:
+        outputs: List[str] = []
+        for path, report, _inventory in analyzed:
+            if len(sources) > 1:
+                outputs.append(f"== {path} ==")
+            outputs.append(report)
         text = "\n".join(outputs)
         if args.ast:
-            text += "\n\n" + "\n\n".join(render_ast(item) for item in ast_inventories)
+            text += "\n\n" + "\n\n".join(render_ast(item[2]) for item in analyzed)
         print(text)
 
-    if args.fail_on:
-        threshold = _severity_rank(args.fail_on)
-        breached = False
-        try:
-            for _path, code in sources:
-                results = structured(code, data_profile_json, *extra_args)
-                if any(
-                    _severity_rank(str(finding.severity)) >= threshold
-                    for result in results
-                    for finding in result.findings
-                ):
-                    breached = True
-                    break
-        except Exception as e:
-            print(f"Analysis failed: {e}", file=sys.stderr)
-            return 1
-        if args.ast:
-            for inventory in ast_inventories:
-                if any(
-                    _severity_rank(finding["severity"]) >= threshold
-                    for finding in inventory.get("findings", [])
-                ):
-                    breached = True
-        if breached:
-            print(
-                f"\n--fail-on {args.fail_on}: at least one finding meets or exceeds this severity.",
-                file=sys.stderr,
-            )
-            return 1
-
-    return 0
+    if breached:
+        print(
+            f"\n--fail-on {args.fail_on}: at least one finding meets or exceeds this severity.",
+            file=sys.stderr,
+        )
+    return _finish(failures, EXIT_VIOLATION if breached else EXIT_PASS)
 
 
 def _read_inputs(args: argparse.Namespace):
@@ -325,7 +319,7 @@ def _read_inputs(args: argparse.Namespace):
             with open(args.data_profile, "r", encoding="utf-8") as f:
                 data_profile_json = f.read()
             json.loads(data_profile_json)
-        except OSError as e:
+        except (OSError, UnicodeDecodeError) as e:
             return f"Error reading data profile file '{args.data_profile}': {e}"
         except json.JSONDecodeError as e:
             return f"Error parsing data profile JSON '{args.data_profile}': {e}"
@@ -334,7 +328,7 @@ def _read_inputs(args: argparse.Namespace):
         try:
             with open(args.rules, "r", encoding="utf-8") as f:
                 rules_yaml = f.read()
-        except OSError as e:
+        except (OSError, UnicodeDecodeError) as e:
             return f"Error reading rules file '{args.rules}': {e}"
     return sources, data_profile_json, rules_yaml
 
@@ -345,21 +339,16 @@ def _cmd_analyze_paif(args: argparse.Namespace) -> int:
     from .ast_inventory import inventory_source
 
     if native is None:
-        return _error(args, "Error: PyBeamGuard native bindings are not available in this install.")
+        return _error("Error: PyBeamGuard native bindings are not available in this install.")
     try:
         same_as = paif_report.check_resource(args.resource)
     except paif_report.PaifInputError as e:
-        return _error(args, f"Error: {e}")
+        return _error(f"Error: {e}")
     loaded = _read_inputs(args)
     if isinstance(loaded, str):
-        return _error(args, loaded)
+        return _error(loaded)
     sources, data_profile_json, rules_yaml = loaded
-    if args.rules and args.framework == "flink":
-        print(
-            "Warning: --rules has no effect with --framework flink "
-            "(Flink's analyzer suite has no rule-driven thresholds).",
-            file=sys.stderr,
-        )
+    _warn_rules_ignored(args)
     report = {
         "beam": native.get_json_report,
         "flink": native.get_flink_json_report,
@@ -371,15 +360,24 @@ def _cmd_analyze_paif(args: argparse.Namespace) -> int:
     inputs += [p for p in (args.data_profile, args.rules) if p]
     doc = paif_report.new_document(["pybeamguard", *sys.argv[1:]], inputs, args.pipeline)
     failures: List[Tuple[str, str]] = []
+    skipped: List[Tuple[str, str]] = []
+    is_directory = Path(args.pipeline).is_dir()
+    analyzed = 0
     with _paif.otel_span("pybeamguard.analyze", doc, {"pipeline.framework": args.framework}):
         for path, code in sources:
             inventory = inventory_source(code)
             try:
                 analyzers = json.loads(report(code, data_profile_json, *extra_args))
             except Exception as e:  # native bindings raise plain Python exceptions
-                failures.append((path, str(e)))
+                expected = is_directory and _is_not_a_pipeline(str(e))
+                (skipped if expected else failures).append((path, str(e)))
                 paif_report.add_failure(doc, args.framework, path, str(e))
                 continue
+            analyzed += 1
+            syntax_error = _syntax_failure(inventory)
+            if syntax_error:
+                failures.append((path, syntax_error))
+                paif_report.add_failure(doc, args.framework, path, syntax_error)
             paif_report.add_pipeline(
                 doc,
                 framework=args.framework,
@@ -389,33 +387,54 @@ def _cmd_analyze_paif(args: argparse.Namespace) -> int:
                 include_ast_findings=args.ast,
                 same_as=same_as,
             )
-    if len(failures) == len(sources):
-        path, error = failures[0]
-        return _error(args, f"Analysis failed for '{path}': {error}")
+    if not analyzed:
+        path, error = (failures or skipped)[0]
+        return _error(f"Analysis failed for '{path}': {error}")
     try:
         doc.write(args.output)
     except OSError as e:
-        return _error(args, f"Error: {e}")
-    for path, error in failures:
+        return _error(f"Error: {e}")
+    for path, error in skipped:
         print(f"Warning: '{path}' was not analyzed ({error}); reported as BEAM.ANALYSIS.FAILED.", file=sys.stderr)
-    return paif_report.exit_code(doc, args.fail_on)
+    return _finish(failures, paif_report.exit_code(doc, args.fail_on))
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def _dispatch(argv: Optional[Sequence[str]]) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
     if args.version:
         print(f"pybeamguard {__version__}")
-        return 0
+        return EXIT_PASS
 
     if args.command == "analyze":
         return _cmd_analyze(args)
     if args.command == "family":
         return _family.run_args(args, "PyBeamGuard")
 
+    # Nothing was checked, e.g. an empty variable in a CI script.
     parser.print_help()
-    return 0 if args.command is None else 1
+    return EXIT_ERROR
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    try:
+        code = _dispatch(argv)
+        sys.stdout.flush()
+        return code
+    except SystemExit:
+        raise  # argparse: 0 for --help, 2 for bad usage
+    except KeyboardInterrupt:
+        print("Interrupted", file=sys.stderr)
+        return EXIT_INTERRUPTED
+    except BrokenPipeError:
+        # The reader went away; stop Python failing again when it flushes at exit.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return EXIT_ERROR
+    except BaseException as e:  # a Rust panic is not an Exception
+        # Uncaught, Python would exit 1, which means "a finding reached --fail-on".
+        print(f"Error: unexpected {type(e).__name__}: {e}", file=sys.stderr)
+        return EXIT_ERROR
 
 
 if __name__ == "__main__":

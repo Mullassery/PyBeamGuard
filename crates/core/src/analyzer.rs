@@ -69,7 +69,9 @@ pub struct AnalysisResult {
 /// Analyzers may use this to replace their flat, heuristic assumptions with
 /// figures closer to the pipeline's real behavior. All fields are optional:
 /// an absent field means "fall back to the built-in heuristic".
+/// An unknown field is an error, so a misspelt one is not silently ignored.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DataProfile {
     pub estimated_throughput_per_sec: Option<f64>,
     pub average_element_size_bytes: Option<usize>,
