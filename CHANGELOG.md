@@ -39,6 +39,20 @@ file was created is **1.2.0** (published on PyPI and tagged up to
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** exit codes match the other gate tools: `0` pass, `1` policy violation, `2` no
+  verdict, `130` interrupted. Errors that used to exit `1` now exit `2`, in both the Python
+  command and the Rust binary. So does running without a command.
+- **Breaking:** an unknown key in a rules or data-profile file is an error, so a typo no longer
+  leaves the default in place.
+- In a folder, Python files that import no pipeline framework are skipped with a warning.
+
+### Fixed
+- A pipeline with a syntax error exits `2` instead of passing. Reports for the other files are
+  still printed.
+- An analyzer failure is an error instead of an empty result.
+- The Rust binary rejects unknown arguments and formats.
+
 ## [1.6.0] - 2026-12-14
 
 ### Added

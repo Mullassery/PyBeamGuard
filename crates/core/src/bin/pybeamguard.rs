@@ -8,12 +8,27 @@ use std::io::Read;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+// The CI exit-code contract shared by the family's gate tools (see "CI Exit
+// Codes & Failure Modes" in the README). 0 and 1 are verdicts; 2 means there is
+// none: bad usage, an unreadable input or a crash.
+const EXIT_VIOLATION: i32 = 1;
+const EXIT_ERROR: i32 = 2;
+
 fn main() {
+    // A panic would exit 101. `println!` panics when stdout is closed, so this
+    // covers a closed pipe too.
+    if std::panic::catch_unwind(run).is_err() {
+        std::process::exit(EXIT_ERROR);
+    }
+}
+
+fn run() {
     let args: Vec<String> = std::env::args().collect();
 
     if args.len() < 2 {
+        // Nothing was checked, e.g. an empty variable in a CI script.
         print_help();
-        return;
+        std::process::exit(EXIT_ERROR);
     }
 
     let command = &args[1];
@@ -28,7 +43,7 @@ fn main() {
         _ => {
             eprintln!("Unknown command: {}", command);
             print_help();
-            std::process::exit(1);
+            std::process::exit(EXIT_ERROR);
         }
     }
 }
@@ -50,7 +65,7 @@ fn cmd_analyze(args: &[&str]) {
         eprintln!(
             "Usage: pybeamguard analyze <pipeline.py> [--framework beam|flink|spark] [--data-profile <profile.json>] [--rules <rules.yaml>] [--format json|text] [--fail-on <severity>]"
         );
-        std::process::exit(1);
+        std::process::exit(EXIT_ERROR);
     }
 
     let pipeline_file = args[0];
@@ -67,10 +82,17 @@ fn cmd_analyze(args: &[&str]) {
             "--format" => {
                 if i + 1 < args.len() {
                     format = args[i + 1];
+                    if !matches!(format, "text" | "json") {
+                        eprintln!(
+                            "Invalid --format value '{}'. Expected one of: text, json",
+                            format
+                        );
+                        std::process::exit(EXIT_ERROR);
+                    }
                     i += 2;
                 } else {
                     eprintln!("--format requires a value");
-                    std::process::exit(1);
+                    std::process::exit(EXIT_ERROR);
                 }
             }
             "--framework" => {
@@ -81,12 +103,12 @@ fn cmd_analyze(args: &[&str]) {
                             "Invalid --framework value '{}'. Expected one of: beam, flink, spark",
                             framework
                         );
-                        std::process::exit(1);
+                        std::process::exit(EXIT_ERROR);
                     }
                     i += 2;
                 } else {
                     eprintln!("--framework requires a value (beam|flink|spark)");
-                    std::process::exit(1);
+                    std::process::exit(EXIT_ERROR);
                 }
             }
             "--data-profile" => {
@@ -95,7 +117,7 @@ fn cmd_analyze(args: &[&str]) {
                     i += 2;
                 } else {
                     eprintln!("--data-profile requires a file path");
-                    std::process::exit(1);
+                    std::process::exit(EXIT_ERROR);
                 }
             }
             "--rules" => {
@@ -104,7 +126,7 @@ fn cmd_analyze(args: &[&str]) {
                     i += 2;
                 } else {
                     eprintln!("--rules requires a file path");
-                    std::process::exit(1);
+                    std::process::exit(EXIT_ERROR);
                 }
             }
             "--fail-on" => {
@@ -116,7 +138,7 @@ fn cmd_analyze(args: &[&str]) {
                                 "Invalid --fail-on value '{}'. Expected one of: info, low, medium, high, critical",
                                 args[i + 1]
                             );
-                            std::process::exit(1);
+                            std::process::exit(EXIT_ERROR);
                         }
                     }
                     i += 2;
@@ -124,11 +146,13 @@ fn cmd_analyze(args: &[&str]) {
                     eprintln!(
                         "--fail-on requires a severity value (info|low|medium|high|critical)"
                     );
-                    std::process::exit(1);
+                    std::process::exit(EXIT_ERROR);
                 }
             }
-            _ => {
-                i += 1;
+            other => {
+                // Never skip it: a misspelt --fail-on would turn the gate off.
+                eprintln!("Unknown argument: {}", other);
+                std::process::exit(EXIT_ERROR);
             }
         }
     }
@@ -139,7 +163,7 @@ fn cmd_analyze(args: &[&str]) {
         fs::File::open(pipeline_file).and_then(|mut f| f.read_to_string(&mut pipeline_code))
     {
         eprintln!("Error reading pipeline file '{}': {}", pipeline_file, e);
-        std::process::exit(1);
+        std::process::exit(EXIT_ERROR);
     }
 
     // Parse data profile if provided
@@ -149,14 +173,14 @@ fn cmd_analyze(args: &[&str]) {
             fs::File::open(profile_file).and_then(|mut f| f.read_to_string(&mut profile_json))
         {
             eprintln!("Error reading data profile file '{}': {}", profile_file, e);
-            std::process::exit(1);
+            std::process::exit(EXIT_ERROR);
         }
 
         match serde_json::from_str::<DataProfile>(&profile_json) {
             Ok(profile) => Some(profile),
             Err(e) => {
                 eprintln!("Error parsing data profile JSON: {}", e);
-                std::process::exit(1);
+                std::process::exit(EXIT_ERROR);
             }
         }
     } else {
@@ -167,12 +191,18 @@ fn cmd_analyze(args: &[&str]) {
     // (its suite is checkpointing/state-backend/watermark, not the
     // pattern/threshold-driven analyzers rules.rs externalizes), so
     // `--rules` with `--framework flink` is accepted but has no effect.
+    if rules_file.is_some() && framework == "flink" {
+        eprintln!(
+            "Warning: --rules has no effect with --framework flink \
+             (Flink's analyzer suite has no rule-driven thresholds)."
+        );
+    }
     let rules = if let Some(path) = rules_file {
         match RulesConfig::load_from_file(std::path::Path::new(path)) {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("Error loading rules file '{}': {}", path, e);
-                std::process::exit(1);
+                std::process::exit(EXIT_ERROR);
             }
         }
     } else {
@@ -206,13 +236,13 @@ fn cmd_analyze(args: &[&str]) {
                         "\n--fail-on {}: at least one finding meets or exceeds this severity.",
                         args_fail_on_display(threshold)
                     );
-                    std::process::exit(1);
+                    std::process::exit(EXIT_VIOLATION);
                 }
             }
         }
         Err(e) => {
             eprintln!("Analysis failed: {}", e);
-            std::process::exit(1);
+            std::process::exit(EXIT_ERROR);
         }
     }
 }
@@ -247,8 +277,13 @@ OPTIONS for 'analyze':
                              thresholds/patterns (optional; beam and spark
                              only, see RULES FILE FORMAT below)
     --format FORMAT         Output format: text (default) or json
-    --fail-on SEVERITY      Exit non-zero if any finding is >= this severity
+    --fail-on SEVERITY      Exit 1 if any finding is >= this severity
                              (info|low|medium|high|critical)
+
+EXIT CODES:
+    0    the analysis completed and nothing reached --fail-on
+    1    at least one finding reached --fail-on
+    2    no verdict: bad usage, or an input that is missing or unreadable
 
 EXAMPLES:
     # Analyze a Beam pipeline

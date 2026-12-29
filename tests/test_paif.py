@@ -83,11 +83,11 @@ def test_input_errors_exit_2_and_say_what_is_wrong(capsys, tmp_path):
     assert code == 2 and "<type>:<name>" in err
     code, _, err = _run(capsys, "analyze", EXAMPLE, "--framework", "flink", "--paif")
     assert code == 2 and "Flink" in err
-    # unchanged without --paif
+    # the same without --paif
     code, _, err = _run(capsys, "analyze", str(tmp_path / "missing.py"))
-    assert code == 1
+    assert code == 2
     code, _, err = _run(capsys, "analyze", EXAMPLE, "--output", "x.json")
-    assert code == 1 and "--paif" in err
+    assert code == 2 and "--paif" in err
 
 
 FLINK = """

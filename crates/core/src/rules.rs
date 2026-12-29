@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct HotKeyRules {
     /// Key-expression substrings that suggest a high-cardinality-variance
     /// key domain (customer/tenant/org ids, etc.) -- checked as a
@@ -64,7 +64,7 @@ impl Default for HotKeyRules {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CostRules {
     pub dataflow_shuffle_cost_per_gb: f64,
     pub worker_machine_cost_per_hour: f64,
@@ -82,7 +82,7 @@ impl Default for CostRules {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct SparkJoinRules {
     /// Column-name substrings that suggest a high-cardinality join key,
     /// same matching semantics as `HotKeyRules::high_risk_patterns`.
@@ -123,7 +123,7 @@ impl Default for SparkJoinRules {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct StateRules {
     /// A measured state size at or above this (GB) is flagged as large.
     pub large_measured_state_size_gb: f64,
@@ -142,7 +142,7 @@ impl Default for StateRules {
 /// or use [`RulesConfig::default`] for the built-in (pre-this-change)
 /// behavior.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RulesConfig {
     pub hotkey: HotKeyRules,
     pub cost: CostRules,
@@ -156,6 +156,9 @@ impl RulesConfig {
     /// this module) -- a file only needs to set what it wants to override,
     /// e.g. just `hotkey.high_risk_patterns` to add a custom keyword
     /// without having to restate cost/spark_join/state.
+    ///
+    /// An unknown section or field is an error: a misspelt threshold would
+    /// otherwise be ignored and the defaults used without a word.
     pub fn load_from_str(yaml: &str) -> anyhow::Result<Self> {
         let config: RulesConfig = serde_yaml::from_str(yaml)?;
         Ok(config)
@@ -242,6 +245,12 @@ state:
     fn test_invalid_yaml_is_a_real_error() {
         let result = RulesConfig::load_from_str("not: valid: yaml: [");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_misspelt_section_or_field_is_an_error() {
+        assert!(RulesConfig::load_from_str("hotkye:\n  low_cardinality_threshold: 5\n").is_err());
+        assert!(RulesConfig::load_from_str("hotkey:\n  low_cardinality: 5\n").is_err());
     }
 
     #[test]
